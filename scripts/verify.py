@@ -85,6 +85,16 @@ def main():
         raise SystemExit(f'Expected one built qca-nss-ecm tree with ecm.ko, found {len(ecm)}')
     if 'ecm_interface_is_unaccelerable_macvlan' not in (ecm[0] / 'frontends/cmn/ecm_ipv4.c').read_text():
         raise SystemExit('ECM was built without the non-private macvlan skip')
+    # ECM and ctnetlink must share the conntrack event chain, or ECM takes the single
+    # callback slot and user space (nlbwmon) never sees an event; see patches/target/0003
+    if '#ifdef CONFIG_NF_CONNTRACK_CHAIN_EVENTS' not in (ecm[0] / 'ecm_conntrack_notifier.c').read_text():
+        raise SystemExit('ECM was built without the conntrack event chain registration')
+    kconfig = list((root / 'source/build_dir').glob('target-*/linux-*/linux-*/.config'))
+    if len(kconfig) != 1 or 'CONFIG_NF_CONNTRACK_CHAIN_EVENTS=y\n' not in kconfig[0].read_text():
+        raise SystemExit(f'Kernel built without CONFIG_NF_CONNTRACK_CHAIN_EVENTS ({len(kconfig)} kernel configs)')
+    ctnetlink = list(kconfig[0].parent.glob('net/netfilter/nf_conntrack_netlink.ko'))
+    if len(ctnetlink) != 1 or b'ctnetlink_conntrack_event_chain' not in ctnetlink[0].read_bytes():
+        raise SystemExit('nf_conntrack_netlink.ko does not register on the conntrack event chain')
     unbuilt = sorted(x for x in wanted_m
                      if not list((root / 'source/bin/packages').glob(f'*/*/{x}-[0-9]*.apk')))
     if unbuilt:

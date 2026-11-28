@@ -1,0 +1,87 @@
+ECM: register on the conntrack event chain when the kernel has one
+
+Upstream's 003-compat-database-trackers-core-linux-6.18.patch dropped ECM's
+CONFIG_NF_CONNTRACK_CHAIN_EVENTS variant and calls the single-slot
+nf_conntrack_register_notifier(). The kernel keeps one conntrack event callback
+per netns in that mode, so ECM (loaded at ~22 s) replaces ctnetlink's: from then
+on no conntrack event reaches user space. On the AX9000 nlbwmon received zero
+NEW events in 40 s of strace (2026-11-28) and so never recorded a host.
+
+hack-6.18/952-net-conntrack-events-support-multiple-registrant.patch already
+provides the chain; with CONFIG_NF_CONNTRACK_CHAIN_EVENTS=y (set through this
+kmod's KCONFIG, see patches/target/0003) ctnetlink and ECM each hang a
+notifier_block on it. Without the option this file builds as before.
+Regenerate with tools/gen_ecm_chain_patch.py.
+
+--- a/ecm_conntrack_notifier.c
++++ b/ecm_conntrack_notifier.c
+@@ -332,8 +332,15 @@
+  * ecm_conntrack_event()
+  *	Callback event invoked when conntrack connection state changes, currently we handle destroy events to quickly release state
+  */
++#ifdef CONFIG_NF_CONNTRACK_CHAIN_EVENTS
++static int ecm_conntrack_event(struct notifier_block *this, unsigned long events, void *ptr)
++#else
+ static int ecm_conntrack_event(unsigned int events, const struct nf_ct_event *item)
+-{
++#endif
++{
++#ifdef CONFIG_NF_CONNTRACK_CHAIN_EVENTS
++	struct nf_ct_event *item = ptr;
++#endif
+ 	struct nf_conn *ct = item->ct;
+ 
+ 	/*
+@@ -380,6 +387,15 @@
+ 	return NOTIFY_DONE;
+ }
+ 
++#ifdef CONFIG_NF_CONNTRACK_CHAIN_EVENTS
++/*
++ * struct notifier_block ecm_conntrack_notifier
++ *	Entry on the conntrack event chain, shared with ctnetlink
++ */
++static struct notifier_block ecm_conntrack_notifier = {
++	.notifier_call	= ecm_conntrack_event,
++};
++#else
+ /*
+  * struct nf_ct_event_notifier ecm_conntrack_notifier
+  *	Netfilter conntrack event system to monitor connection tracking changes
+@@ -387,6 +403,7 @@
+ static struct nf_ct_event_notifier ecm_conntrack_notifier = {
+     .ct_event	= ecm_conntrack_event,
+ };
++#endif
+ #endif
+ 
+ /*
+@@ -423,7 +440,16 @@
+ 	/*
+ 	 * Eventing subsystem is available so we register a notifier hook to get fast notifications of expired connections
+ 	 */
++#ifdef CONFIG_NF_CONNTRACK_CHAIN_EVENTS
++	result = nf_conntrack_register_notifier(&init_net, &ecm_conntrack_notifier);
++	if (result < 0) {
++		DEBUG_ERROR("Can't register nf notifier hook.\n");
++		debugfs_remove_recursive(ecm_conntrack_notifier_dentry);
++		return result;
++	}
++#else
+ 	nf_conntrack_register_notifier(&init_net, &ecm_conntrack_notifier);
++#endif
+ 
+ 	/*
+ 	 * Hold netns reference to keep the basic conntrack alive and
+@@ -465,7 +491,11 @@
+ #ifdef ECM_IPV6_ENABLE
+ 	nf_ct_netns_put(&init_net, NFPROTO_IPV6);
+ #endif
++#ifdef CONFIG_NF_CONNTRACK_CHAIN_EVENTS
++	nf_conntrack_unregister_notifier(&init_net, &ecm_conntrack_notifier);
++#else
+ 	nf_conntrack_unregister_notifier(&init_net);
++#endif
+ #endif
+ 	/*
+ 	 * Remove the debugfs files recursively.

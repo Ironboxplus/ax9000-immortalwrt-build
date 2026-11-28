@@ -1,0 +1,22 @@
+qca-nss-ecm: turn on the multi-registrant conntrack event chain
+
+Without CONFIG_NF_CONNTRACK_CHAIN_EVENTS the kernel keeps a single conntrack
+event callback per netns and ECM takes it over from ctnetlink, so nothing in user
+space (nlbwmon, conntrack -E) ever sees a conntrack event. The chain itself comes
+from hack-6.18/952-net-conntrack-events-support-multiple-registrant.patch; ECM's
+side is patches/qca-nss-ecm/901-restore-conntrack-chain-events.patch. Setting
+the symbol in the kmod's KCONFIG is how this recipe already enables
+CONFIG_NF_CONNTRACK_DSCPREMARK_EXT.
+
+--- a/package/qca-nss/qca-nss-ecm/Makefile
++++ b/package/qca-nss/qca-nss-ecm/Makefile
+@@ -59,7 +59,8 @@ define KernelPackage/qca-nss-ecm
+ 	+PACKAGE_kmod-vxlan:kmod-vxlan
+   TITLE:=QCA NSS Enhanced Connection Manager (ECM)
+   FILES:=$(PKG_BUILD_DIR)/ecm.ko
+-  KCONFIG:=CONFIG_NF_CONNTRACK_DSCPREMARK_EXT=y
++  KCONFIG:=CONFIG_NF_CONNTRACK_DSCPREMARK_EXT=y \
++	CONFIG_NF_CONNTRACK_CHAIN_EVENTS=y
+ endef
+ 
+ define KernelPackage/qca-nss-ecm/description
